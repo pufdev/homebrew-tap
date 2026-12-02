@@ -17,9 +17,15 @@ jobs:
         with:
           fetch-depth: 0
           persist-credentials: false
-      - name: Verify any change to the Sleepy cask
+      - name: Verify cask changes against their published assets
         env:
           BASE: ${{ github.event.pull_request.base.sha }}
         run: |
-          git show "$BASE:scripts/sleepy-cask" > "$RUNNER_TEMP/sleepy-cask"
-          python3 "$RUNNER_TEMP/sleepy-cask" verify "$BASE"
+          verifier="$RUNNER_TEMP/cask-verifier"
+          # The first catalog PR still needs to pass against a pre-catalog base.
+          if git cat-file -e "$BASE:scripts/cask" 2>/dev/null; then
+            git show "$BASE:scripts/cask" > "$verifier"
+          else
+            git show "$BASE:scripts/sleepy-cask" > "$verifier"
+          fi
+          python3 "$verifier" verify "$BASE"

@@ -1,0 +1,191 @@
+#!/usr/bin/env python3
+
+import argparse
+import hashlib
+import json
+from pathlib import Path
+import re
+import subprocess
+import tempfile
+
+
+CATALOG = Path("casks.json")
+CASKS = Path("Casks")
+VERSION = r"(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)"
+DIGEST = r"[a-f0-9]{64}"
+
+
+def load_catalog(text):
+    apps = json.loads(text)
+    if not isinstance(apps, dict):
+        raise SystemExit("The cask catalog must map cask tokens to app settings.")
+
+    for token, app in apps.items():
+        if not re.fullmatch(r"[a-z0-9]+(?:-[a-z0-9]+)*", token) or not isinstance(app, dict):
+            raise SystemExit(f"Invalid cask catalog entry: {token}")
+
+        fields = {
+            "name": r"[^\x00-\x1f\x7f]+",
+            "description": r"[^\x00-\x1f\x7f]+",
+            "repository": r"[A-Za-z0-9][A-Za-z0-9-]*/[A-Za-z0-9_][A-Za-z0-9_.-]*",
+            "archive": r"[A-Za-z0-9][A-Za-z0-9_.-]*",
+            "bundle": r"[^/\x00-\x1f\x7f]+\.app",
+            "macos": r"[a-z][a-z0-9_]*",
+            "runner": r"macos-[a-z0-9]+(?:-[a-z0-9]+)*",
+        }
+        for key, pattern in fields.items():
+            value = app.get(key)
+            if not isinstance(value, str) or not re.fullmatch(pattern, value):
+                raise SystemExit(f"Invalid {key} for the {token} cask.")
+
+        arches = app.get("architectures")
+        if (
+            not isinstance(arches, list)
+            or not arches
+            or any(arch not in ("arm64", "x86_64") for arch in arches)
+            or len(arches) != len(set(arches))
+        ):
+            raise SystemExit(f"Expected arm64 and/or x86_64 architectures for the {token} cask.")
+    return apps
+
+
+def ruby_string(value):
+    return json.dumps(value, ensure_ascii=False).replace("#", r"\#")
+
+
+def render(token, app, version, digest):
+    if not re.fullmatch(VERSION, version) or not re.fullmatch(DIGEST, digest):
+        raise SystemExit("Expected a stable major.minor.patch version and a SHA-256 digest.")
+
+    homepage = f"https://github.com/{app['repository']}"
+    arches = app["architectures"]
+    arch_requirement = f"\n  depends_on arch: :{arches[0]}" if len(arches) == 1 else ""
+    return f'''cask "{token}" do
+  version "{version}"
+  sha256 "{digest}"
+
+  url "{homepage}/releases/download/v#{{version}}/{app['archive']}-#{{version}}.zip"
+  name {ruby_string(app['name'])}
+  desc {ruby_string(app['description'])}
+  homepage "{homepage}"
+
+  depends_on macos: :{app['macos']}{arch_requirement}
+
+  app {ruby_string(app['bundle'])}
+end
+'''
+
+
+def read_cask(token, app, text):
+    version = re.search(rf'^  version "({VERSION})"$', text, re.MULTILINE)
+    digest = re.search(rf'^  sha256 "({DIGEST})"$', text, re.MULTILINE)
+    if not version or not digest or text != render(token, app, version[1], digest[1]):
+        raise SystemExit(f"Casks/{token}.rb differs from the generated cask.")
+    return version[1], digest[1]
+
+
+def git_file(ref, path):
+    if subprocess.check_output(["git", "ls-tree", ref, "--", path]):
+        return subprocess.check_output(["git", "show", f"{ref}:{path}"], text=True)
+    return None
+
+
+def verify_assets(app, version, digest):
+    zip_name = f"{app['archive']}-{version}.zip"
+    release = f"https://github.com/{app['repository']}/releases/download/v{version}"
+    with tempfile.TemporaryDirectory() as temp:
+        directory = Path(temp)
+        for name in (zip_name, f"{zip_name}.sha256"):
+            subprocess.run(
+                ["curl", "--fail", "--silent", "--show-error", "--location",
+                 "--retry", "3", "--output", directory / name, f"{release}/{name}"],
+                check=True,
+            )
+        with (directory / zip_name).open("rb") as archive:
+            actual = hashlib.file_digest(archive, "sha256").hexdigest()
+        sidecar = (directory / f"{zip_name}.sha256").read_text().rstrip("\n")
+        if actual != digest or sidecar != f"{digest}  {zip_name}":
+            raise SystemExit(f"{zip_name}: the ZIP, published checksum and cask SHA-256 must agree.")
+
+
+def verify(apps, base):
+    previous_catalog = git_file(base, CATALOG)
+    previous_apps = load_catalog(previous_catalog) if previous_catalog is not None else apps
+    expected_paths = {CASKS / f"{token}.rb" for token in apps}
+    actual_paths = set(CASKS.rglob("*.rb"))
+    if actual_paths != expected_paths:
+        paths = ", ".join(str(path) for path in sorted(actual_paths ^ expected_paths))
+        raise SystemExit(f"Cask files and catalog entries must match: {paths}")
+
+    for token, app in apps.items():
+        path = CASKS / f"{token}.rb"
+        current = path.read_text()
+        version, digest = read_cask(token, app, current)
+        previous = git_file(base, path)
+        if current == previous:
+            print(f"The {token} cask is unchanged.")
+            continue
+        if previous is not None:
+            old_version, _ = read_cask(token, previous_apps[token], previous)
+            if tuple(map(int, version.split("."))) <= tuple(map(int, old_version.split("."))):
+                raise SystemExit(f"The {token} cask version must advance.")
+
+        verify_assets(app, version, digest)
+        print(f"Verified {token} {version} ({digest}).")
+
+
+def install_matrix(apps, base):
+    changed = None
+    if base and subprocess.run(
+        ["git", "cat-file", "-e", f"{base}^{{commit}}"], stderr=subprocess.DEVNULL
+    ).returncode == 0:
+        changed_paths = subprocess.check_output(
+            ["git", "diff", "--name-only", "-z", base, "HEAD"], text=True
+        ).split("\0")
+        shared_paths = {str(CATALOG), "scripts/cask", ".github/workflows/install.yml"}
+        if shared_paths.isdisjoint(changed_paths):
+            changed = set(changed_paths)
+
+    return [
+        {
+            "cask": token,
+            "bundle": app["bundle"],
+            "runner": app["runner"],
+            "architectures": " ".join(app["architectures"]),
+        }
+        for token, app in apps.items()
+        if changed is None or str(CASKS / f"{token}.rb") in changed
+    ]
+
+
+def main():
+    parser = argparse.ArgumentParser(description="Manage the tap's casks.")
+    commands = parser.add_subparsers(dest="command", required=True)
+    render_command = commands.add_parser("render")
+    render_command.add_argument("token")
+    render_command.add_argument("version")
+    render_command.add_argument("digest")
+    version_command = commands.add_parser("version")
+    version_command.add_argument("token")
+    version_command.add_argument("cask", type=Path)
+    verify_command = commands.add_parser("verify")
+    verify_command.add_argument("base")
+    matrix_command = commands.add_parser("install-matrix")
+    matrix_command.add_argument("base", nargs="?")
+    args = parser.parse_args()
+
+    apps = load_catalog(CATALOG.read_text())
+    if args.command in ("render", "version") and args.token not in apps:
+        parser.error(f"unknown cask: {args.token}")
+    if args.command == "render":
+        print(render(args.token, apps[args.token], args.version, args.digest), end="")
+    elif args.command == "version":
+        print(read_cask(args.token, apps[args.token], args.cask.read_text())[0])
+    elif args.command == "verify":
+        verify(apps, args.base)
+    else:
+        print(json.dumps(install_matrix(apps, args.base)))
+
+
+if __name__ == "__main__":
+    main()

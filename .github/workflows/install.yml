@@ -1,24 +1,61 @@
-name: Install Sleepy
+name: Install casks
 
 on:
   push:
     branches: [main]
-    paths: [Casks/sleepy.rb, .github/workflows/install.yml]
+    paths:
+      - 'Casks/**/*.rb'
+      - casks.json
+      - scripts/cask
+      - .github/workflows/install.yml
   workflow_dispatch:
 
 permissions:
   contents: read
 
 jobs:
+  select:
+    name: Select casks
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      casks: ${{ steps.casks.outputs.casks }}
+    steps:
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4.3.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Select casks to install
+        id: casks
+        env:
+          BASE: ${{ github.event.before }}
+        run: |
+          casks="$(scripts/cask install-matrix "$BASE")"
+          printf 'casks=%s\n' "$casks" >> "$GITHUB_OUTPUT"
+
   install:
-    runs-on: macos-15
+    name: Install ${{ matrix.cask }}
+    needs: select
+    if: ${{ needs.select.outputs.casks != '[]' }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include: ${{ fromJSON(needs.select.outputs.casks) }}
+    runs-on: ${{ matrix.runner }}
     timeout-minutes: 15
     env:
       HOMEBREW_NO_AUTO_UPDATE: '1'
     steps:
       - name: Install from the public tap
+        shell: bash
+        env:
+          CASK: ${{ matrix.cask }}
+          BUNDLE: ${{ matrix.bundle }}
+          ARCHITECTURES: ${{ matrix.architectures }}
         run: |
-          brew install --cask pufdev/tap/sleepy
-          app=/Applications/Sleepy.app
+          brew install --cask "pufdev/tap/$CASK"
+          app="/Applications/$BUNDLE"
+          executable="$(/usr/libexec/PlistBuddy -c 'Print :CFBundleExecutable' "$app/Contents/Info.plist")"
+          read -r -a arches <<< "$ARCHITECTURES"
           codesign --verify --deep --strict --all-architectures "$app"
-          lipo "$app/Contents/MacOS/Sleepy" -verify_arch arm64 x86_64
+          lipo "$app/Contents/MacOS/$executable" -verify_arch "${arches[@]}"
