@@ -3,7 +3,7 @@ name: Install Sleepy
 on:
   push:
     branches: [main]
-    paths: [Casks/sleepy.rb]
+    paths: [Casks/sleepy.rb, .github/workflows/install.yml]
   workflow_dispatch:
 
 permissions:
@@ -21,4 +21,4 @@ jobs:
           brew install --cask pufdev/tap/sleepy
           app=/Applications/Sleepy.app
           codesign --verify --deep --strict --all-architectures "$app"
-          lipo -verify_arch arm64 x86_64 "$app/Contents/MacOS/Sleepy"
+          lipo "$app/Contents/MacOS/Sleepy" -verify_arch arm64 x86_64
