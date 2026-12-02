@@ -1,0 +1,24 @@
+name: Install Sleepy
+
+on:
+  push:
+    branches: [main]
+    paths: [Casks/sleepy.rb]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  install:
+    runs-on: macos-15
+    timeout-minutes: 15
+    env:
+      HOMEBREW_NO_AUTO_UPDATE: '1'
+    steps:
+      - name: Install from the public tap
+        run: |
+          brew install --cask pufdev/tap/sleepy
+          app=/Applications/Sleepy.app
+          codesign --verify --deep --strict --all-architectures "$app"
+          lipo -verify_arch arm64 x86_64 "$app/Contents/MacOS/Sleepy"

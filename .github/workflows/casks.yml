@@ -1,0 +1,25 @@
+name: Casks
+
+on:
+  pull_request:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  verify:
+    name: Verify cask
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4.3.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Verify any change to the Sleepy cask
+        env:
+          BASE: ${{ github.event.pull_request.base.sha }}
+        run: |
+          git show "$BASE:scripts/sleepy-cask" > "$RUNNER_TEMP/sleepy-cask"
+          python3 "$RUNNER_TEMP/sleepy-cask" verify "$BASE"
