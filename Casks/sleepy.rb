@@ -1,6 +1,6 @@
 cask "sleepy" do
-  version "0.1.0"
-  sha256 "19215580425d7b321e1b7a0c3b1e01ec548d238e6da7da0f63c9d791b7e1b324"
+  version "0.1.1"
+  sha256 "9b3a77e85274532e097cbd1360b0a3912afc5c957c052d27a0c6392c0bc92fc6"
 
   url "https://github.com/pufdev/sleepy/releases/download/v#{version}/Sleepy-#{version}.zip"
   name "Sleepy"
