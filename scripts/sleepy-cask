@@ -1,98 +1,12 @@
-#!/usr/bin/env python3
+#!/usr/bin/env bash
 
-import argparse
-import hashlib
-from pathlib import Path
-import re
-import subprocess
-import tempfile
+set -euo pipefail
 
-
-CASK = Path("Casks/sleepy.rb")
-RELEASES = "https://github.com/pufdev/sleepy/releases/download"
-VERSION = r"(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)"
-DIGEST = r"[a-f0-9]{64}"
-
-
-def render(version, digest):
-    if not re.fullmatch(VERSION, version) or not re.fullmatch(DIGEST, digest):
-        raise SystemExit("Expected a stable major.minor.patch version and a SHA-256 digest.")
-
-    return f'''cask "sleepy" do
-  version "{version}"
-  sha256 "{digest}"
-
-  url "{RELEASES}/v#{{version}}/Sleepy-#{{version}}.zip"
-  name "Sleepy"
-  desc "Menu bar shutdown timer"
-  homepage "https://github.com/pufdev/sleepy"
-
-  depends_on macos: :sequoia
-
-  app "Sleepy.app"
-end
-'''
-
-
-def read_cask(text):
-    version = re.search(rf'^  version "({VERSION})"$', text, re.MULTILINE)
-    digest = re.search(rf'^  sha256 "({DIGEST})"$', text, re.MULTILINE)
-    if not version or not digest or text != render(version[1], digest[1]):
-        raise SystemExit("Casks/sleepy.rb differs from the generated Sleepy cask.")
-    return version[1], digest[1]
-
-
-def version_parts(version):
-    return tuple(map(int, version.split(".")))
-
-
-def verify(base):
-    existed = subprocess.check_output(["git", "ls-tree", base, "--", CASK])
-    previous = subprocess.check_output(["git", "show", f"{base}:{CASK}"], text=True) if existed else ""
-    current = CASK.read_text() if CASK.is_file() else ""
-    if current == previous:
-        print("The Sleepy cask is unchanged.")
-        return
-
-    version, digest = read_cask(current)
-    if previous and version_parts(version) <= version_parts(read_cask(previous)[0]):
-        raise SystemExit("The Sleepy cask version must advance.")
-
-    zip_name = f"Sleepy-{version}.zip"
-    with tempfile.TemporaryDirectory() as temp:
-        directory = Path(temp)
-        for name in (zip_name, f"{zip_name}.sha256"):
-            subprocess.run(
-                ["curl", "--fail", "--silent", "--show-error", "--location",
-                 "--retry", "3", "--output", directory / name, f"{RELEASES}/v{version}/{name}"],
-                check=True,
-            )
-        with (directory / zip_name).open("rb") as archive:
-            actual = hashlib.file_digest(archive, "sha256").hexdigest()
-        sidecar = (directory / f"{zip_name}.sha256").read_text().rstrip("\n")
-        if actual != digest or sidecar != f"{digest}  {zip_name}":
-            raise SystemExit("The release ZIP, published checksum and cask SHA-256 must agree.")
-    print(f"Verified Sleepy {version} ({digest}).")
-
-
-def main():
-    parser = argparse.ArgumentParser(description="Render and verify the Sleepy cask.")
-    commands = parser.add_subparsers(dest="command", required=True)
-    render_command = commands.add_parser("render")
-    render_command.add_argument("version")
-    render_command.add_argument("digest")
-    version_command = commands.add_parser("version")
-    version_command.add_argument("cask", type=Path)
-    verify_command = commands.add_parser("verify")
-    verify_command.add_argument("base")
-    args = parser.parse_args()
-    if args.command == "render":
-        print(render(args.version, args.digest), end="")
-    elif args.command == "version":
-        print(read_cask(args.cask.read_text())[0])
-    else:
-        verify(args.base)
-
-
-if __name__ == "__main__":
-    main()
+# Keep the command used by Sleepy's release workflow.
+command="${1:?Expected a cask command.}"
+shift
+script="$(dirname -- "${BASH_SOURCE[0]}")/cask"
+case "$command" in
+  render|version) exec "$script" "$command" sleepy "$@" ;;
+  *) exec "$script" "$command" "$@" ;;
+esac

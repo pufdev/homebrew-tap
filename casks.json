@@ -1,0 +1,12 @@
+{
+  "sleepy": {
+    "name": "Sleepy",
+    "description": "Menu bar shutdown timer",
+    "repository": "pufdev/sleepy",
+    "archive": "Sleepy",
+    "bundle": "Sleepy.app",
+    "macos": "sequoia",
+    "runner": "macos-15",
+    "architectures": ["arm64", "x86_64"]
+  }
+}
